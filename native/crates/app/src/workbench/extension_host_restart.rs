@@ -158,8 +158,14 @@ impl Workbench {
         self.refresh_scm_status_entries();
         self.update_scm_graph(cx);
         self.dispose_webview_views();
+        // MainThreadCustomEditors: the custom editor providers, which the next host registers again.
+        self.dispose_custom_editor_providers(cx);
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        // MainThreadTextEditors: the decoration types the host registered, with their decorations.
+        for key in self.editors.decoration_types.keys().cloned().collect::<Vec<_>>() {
+            self.remove_decoration_type(&key, cx);
+        }
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();
@@ -360,8 +366,15 @@ pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, 
             let request = ForwardedRequest { req: 0, proxy, method, args };
             let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) {
                 Ok(Outcome::Ready(result)) => result,
-                // A save waits on its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
-                Ok(Outcome::Pending(pending)) => pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))),
+                // A save waits on its dialogs and formatter, which may need the answer to another request.
+                Ok(Outcome::Pending(pending)) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = reply.send(pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))));
+                        })
+                        .detach();
+                    continue;
+                }
                 Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
             };
             let _ = reply.send(result);

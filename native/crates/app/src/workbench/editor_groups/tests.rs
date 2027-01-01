@@ -36,7 +36,7 @@ pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &
     (dir, workbench, cx)
 }
 
-fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
     cx.run_until_parked();
 }
@@ -1752,6 +1752,19 @@ fn the_wheel_over_an_empty_inactive_group_does_nothing(cx: &mut TestAppContext) 
     cx.simulate_event(gpui::ScrollEvent { position: over_right, delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)), ..Default::default() });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, left, "the wheel leaves the active group"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// scrollable.ts `setScrollPositionSmooth`: a reveal or a scroll with no editor open has nothing to move. A folder
+/// opened without an editor reached `scroll_smoothly` and panicked on "an editor scrolls only while open".
+#[gpui::test]
+fn a_smooth_scroll_with_no_editor_open_does_nothing(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("smooth-scroll-empty", &[], cx);
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.editors.active().is_none(), "no editor is open");
+        assert!(!workbench.scroll_smoothly(cx, |_, _| panic!("there is no editor to scroll")), "nothing scrolled");
+        assert!(!workbench.animate_scroll_from(crate::editor::Scroll { top: 0., left: 0. }, cx), "nothing animated");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 

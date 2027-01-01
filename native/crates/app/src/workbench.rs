@@ -847,6 +847,7 @@ impl Render for Workbench {
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, window, cx| workbench.key_up(event, window, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
+            .child(self.pointer_drag_listener(cx).absolute().inset_0())
             .child(grid)
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(title_bar_style::resize_edges(window))
@@ -870,24 +871,22 @@ impl Render for Workbench {
             .child(self.cross_window_drag(cx))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.keybinding_modifiers_changed(event.modifiers, cx);
-                workbench.keybindings_editor_modifiers_changed(event.modifiers, window, cx);
+                workbench.keybindings_editor_modifiers_changed(event, window, cx);
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
-                workbench.menubar_modifiers_changed(event.modifiers, window, cx);
+                workbench.menubar_modifiers_changed(event, window, cx);
                 workbench.dialog_modifiers_changed(event.modifiers, cx);
                 // The debug toolbar's items swap to their alt commands while Alt is held.
                 if workbench.debug.state() != crate::debug::session::State::Inactive {
                     cx.notify();
                 }
-                if let Some(input) = workbench.quick_inputs.current_mut() {
-                    input.modifiers_changed(event.modifiers);
-                    workbench.flush_quick_input_events(window, cx);
-                }
+                workbench.quick_input_modifiers_changed(event, window, cx);
             }))
             .child(self.aria_live_region())
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);
+                workbench.extension_editor_gpui_press(window, cx);
                 workbench.user_activity(cx);
                 // menubar.ts: a press outside the focused bar is a focus out.
                 if workbench.menubar_focus.state == menubar::MenubarState::Focused {
@@ -1379,6 +1378,10 @@ impl Workbench {
         .detach();
         cx.on_release(move |workbench, cx| {
             workbench.release_kwin_blur(&kwin_window, cx);
+            // The image cache outlives a closed or reloaded window.
+            for decoration in std::mem::take(&mut workbench.editors.decoration_types).into_values() {
+                workbench.release_gutter_icons(decoration.gutter_icons, cx);
+            }
             workbench.extension_locks.dispose(cx);
             workbench.flush_environment_collections();
             workbench.store_explorer_view_state();
@@ -1511,13 +1514,16 @@ impl Workbench {
     /// A terminal reveal can keep input in a different visible pane. Use its owner throughout the update.
     fn editors_changed_with_terminal(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.editors.closed_last_editor) {
-            self.close_group_if_empty(self.editors.id);
+            self.close_group_if_empty(self.editors.id, cx);
         }
         self.editors.record_active_tab();
         if let Some(opened) = self.editors.opened_editor.take() {
-            self.ensure_editor_limit(Some(opened));
+            self.ensure_editor_limit(Some(opened), cx);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
+        // History, markers and the host can reveal a range before the first layout of the new editor.
+        // Sticky scroll keeps the height of the last layout until the widget is drawn.
+        self.refresh_surrounding_lines();
         for closed in std::mem::take(&mut self.editors.closed) {
             self.remember_closed_editor(closed);
         }
@@ -1532,6 +1538,7 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
+        self.drop_closed_extension_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
         self.sync_walkthrough_tabs();

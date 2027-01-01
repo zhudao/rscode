@@ -219,8 +219,20 @@ impl Workbench {
         Ok(())
     }
 
+    /// textEditor.ts updates the code editor's configuration for resource and language overrides too.
+    pub(super) fn surrounding_lines_changed(&mut self, change: &Change) {
+        if change.overrides.is_empty() && !affects(change, "editor.cursorSurroundingLines") && !affects(change, "editor.cursorSurroundingLinesStyle") {
+            return;
+        }
+        for editor in self.editors.all_editors().chain(self.editors.peek_editors.iter().map(|peek| &peek.editor)) {
+            editor.text_model().surrounding_lines.set(None);
+        }
+        self.refresh_surrounding_lines();
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
+        self.surrounding_lines_changed(change);
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
@@ -351,7 +363,10 @@ impl Workbench {
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();
         }
-        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None) {
+        if affects(change, exthost::stores::REQUEST_TIMEOUT_SETTING) {
+            self.apply_extensions_request_timeout();
+        }
+        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None, cx) {
             self.editors_changed(cx);
         }
         self.settings_editor_configuration_changed(cx);
@@ -371,6 +386,12 @@ impl Workbench {
             exthost::request::set_session_proxy(proxy);
         }
         exthost::request::set_proxy_authorization(user_local("http.proxyAuthorization").and_then(|value| value.as_str().map(str::to_owned)));
+    }
+
+    /// extensionGalleryService.ts `getRequestTimeout`, which reads the setting for each request.
+    pub fn apply_extensions_request_timeout(&self) {
+        let settings = self.settings.lock().unwrap();
+        exthost::stores::set_request_timeout(settings.configuration.get_value(Some(exthost::stores::REQUEST_TIMEOUT_SETTING), &Default::default()).as_ref());
     }
 
     pub(super) fn model_creation_options(&self) -> Vec<CreationOptions> {
